@@ -227,7 +227,9 @@
             body { padding: 8px !important; padding-bottom: max(12px, env(safe-area-inset-bottom)) !important; }
             header { align-items: stretch !important; }
             #modeFreeDraw, #modeTracing { padding-left: 10px !important; padding-right: 10px !important; }
-            #cameraStage { aspect-ratio: 4 / 3; min-height: 250px; }
+            #cameraStage { aspect-ratio: 3 / 4; min-height: 320px; width: 100%; }
+            #cameraStage { background: #020617; }
+            #cameraStage canvas { image-rendering: auto; }
             #loadingOverlay p { line-height: 1.5; }
             #startCameraBtn, #retryCameraBtn { min-height: 48px; font-size: 14px; }
         }
@@ -340,16 +342,16 @@
                 <video id="webcam" class="camera-source" autoplay playsinline webkit-playsinline muted aria-hidden="true"></video>
 
                 <!-- Video Feed Display Canvas -->
-                <canvas id="videoCanvas" class="absolute inset-0 w-full h-full object-cover mirror-x"></canvas>
+                <canvas id="videoCanvas" class="absolute inset-0 w-full h-full mirror-x"></canvas>
 
                 <!-- Tracing Overlay Canvas -->
-                <canvas id="tracingCanvas" class="absolute inset-0 w-full h-full object-cover mirror-x pointer-events-none"></canvas>
+                <canvas id="tracingCanvas" class="absolute inset-0 w-full h-full mirror-x pointer-events-none"></canvas>
 
                 <!-- Drawing Canvas -->
-                <canvas id="drawingCanvas" class="absolute inset-0 w-full h-full object-cover mirror-x"></canvas>
+                <canvas id="drawingCanvas" class="absolute inset-0 w-full h-full mirror-x"></canvas>
 
                 <!-- UI Cursor & Effect Layer -->
-                <canvas id="uiCanvas" class="absolute inset-0 w-full h-full object-cover mirror-x pointer-events-none"></canvas>
+                <canvas id="uiCanvas" class="absolute inset-0 w-full h-full mirror-x pointer-events-none"></canvas>
 
                 <!-- Camera Loading Overlay -->
                 <div id="loadingOverlay" class="absolute inset-0 bg-slate-950/90 z-20 flex flex-col items-center justify-center p-5 text-center">
@@ -493,6 +495,20 @@
         // Actual video rectangle inside the canvas (used to preserve camera proportions
         // and keep the hand cursor exactly aligned when letterboxing is needed).
         let videoContentRect = { x: 0, y: 0, width: 0, height: 0 };
+
+        // Match the preview box to the real camera frame ratio.
+        // Mobile devices request portrait capture first, so the preview no longer
+        // forces a 16:9/4:3 landscape frame into a portrait phone viewport.
+        function syncCameraStageAspect() {
+            const stage = document.getElementById('cameraStage');
+            const sourceWidth = videoElement.videoWidth;
+            const sourceHeight = videoElement.videoHeight;
+            if (!stage || !sourceWidth || !sourceHeight) return;
+
+            stage.style.aspectRatio = `${sourceWidth} / ${sourceHeight}`;
+            stage.dataset.cameraWidth = String(sourceWidth);
+            stage.dataset.cameraHeight = String(sourceHeight);
+        }
 
         // Initialize Canvas Sizes dynamically
         function resizeCanvases() {
@@ -733,14 +749,27 @@
                 videoElement.setAttribute('webkit-playsinline', '');
 
                 const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
+                // Portrait-first constraints on phones. The previous 640x480 request
+                // preferred a landscape frame and could rotate/crop the phone preview.
+                const cameraConstraints = isMobileDevice
+                    ? {
+                        facingMode: { ideal: 'user' },
+                        width: { ideal: 480 },
+                        height: { ideal: 640 },
+                        aspectRatio: { ideal: 3 / 4 },
+                        frameRate: { ideal: 20, max: 24 }
+                    }
+                    : {
+                        facingMode: { ideal: 'user' },
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                        aspectRatio: { ideal: 16 / 9 },
+                        frameRate: { ideal: 30, max: 30 }
+                    };
+
                 videoStream = await navigator.mediaDevices.getUserMedia({
                     audio: false,
-                    video: {
-                        facingMode: { ideal: 'user' },
-                        width: { ideal: isMobileDevice ? 640 : 1280 },
-                        height: { ideal: isMobileDevice ? 480 : 720 },
-                        frameRate: { ideal: isMobileDevice ? 20 : 30, max: isMobileDevice ? 24 : 30 }
-                    }
+                    video: cameraConstraints
                 });
 
                 videoElement.srcObject = videoStream;
@@ -757,7 +786,14 @@
                     });
                 }
 
+                syncCameraStageAspect();
                 resizeCanvases();
+                // Some mobile browsers update the camera's intrinsic dimensions
+                // after the first frame. Re-sync the stage when that happens.
+                videoElement.addEventListener('resize', () => {
+                    syncCameraStageAspect();
+                    resizeCanvases();
+                });
                 loadingOverlay.classList.add('hidden');
                 errorOverlay.classList.add('hidden');
                 document.getElementById('statusText').innerText = 'Қолды іздеу...';
