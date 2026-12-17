@@ -272,17 +272,17 @@
         }
         #fullscreenBtn { touch-action: manipulation; }
 
-        /* Camera orientation chooser: always visible above the start-camera area. */
+        /* Camera orientation chooser lives outside the video so it never covers the hand. */
         .camera-format-panel {
-            position: absolute;
-            z-index: 40;
-            top: 12px;
-            left: 50%;
-            transform: translateX(-50%);
+            position: relative;
+            z-index: 5;
             display: flex;
             align-items: center;
+            justify-content: flex-end;
             gap: 8px;
-            max-width: calc(100% - 150px);
+            width: fit-content;
+            max-width: 100%;
+            margin: 0 0 10px auto;
             padding: 7px 9px;
             border: 1px solid rgba(148,163,184,.35);
             border-radius: 14px;
@@ -321,12 +321,9 @@
         }
         .camera-format-btn:focus-visible { outline: 2px solid #c4b5fd; outline-offset: 2px; }
         @media (max-width: 540px) {
-            .camera-format-panel { top: 54px; max-width: calc(100% - 20px); gap: 6px; padding: 5px 6px; }
+            .camera-format-panel { width: 100%; justify-content: center; gap: 6px; padding: 6px; margin-bottom: 8px; }
             .camera-format-label { font-size: 9px; }
             .camera-format-btn { min-height: 30px; padding: 5px 8px; font-size: 10px; }
-        }
-        #cameraStage.camera-stage-fullscreen .camera-format-panel {
-            top: max(12px, env(safe-area-inset-top));
         }
 
         /*
@@ -589,6 +586,19 @@
                 </div>
             </div>
 
+            <!-- Camera orientation controls sit above the preview, never over the hand. -->
+            <div id="cameraFormatControls" class="camera-format-panel" role="group" aria-label="Камера бағытын таңдау. Вертикальный немесе горизонтальный форматты таңдаңыз.">
+                <span class="camera-format-label">Камера бағыты</span>
+                <div class="camera-format-options">
+                    <button id="cameraPortraitBtn" type="button" class="camera-format-btn" aria-pressed="false" onclick="setCameraOrientation('portrait')">
+                        <i class="fa-solid fa-mobile-screen-button mr-1"></i> Вертикальный
+                    </button>
+                    <button id="cameraLandscapeBtn" type="button" class="camera-format-btn" aria-pressed="false" onclick="setCameraOrientation('landscape')">
+                        <i class="fa-solid fa-mobile-screen mr-1"></i> Горизонтальный
+                    </button>
+                </div>
+            </div>
+
             <!-- Canvas Viewport Wrapper -->
             <div id="cameraStage" class="relative w-full aspect-video bg-slate-950 rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center">
                 
@@ -606,19 +616,6 @@
 
                 <!-- UI Cursor & Effect Layer -->
                 <canvas id="uiCanvas" class="absolute inset-0 w-full h-full mirror-x pointer-events-none"></canvas>
-
-                <!-- Camera format selector: remains available before and after camera start. -->
-                <div id="cameraFormatControls" class="camera-format-panel" role="group" aria-label="Камера бағытын таңдау. Вертикальный немесе горизонтальный форматты таңдаңыз.">
-                    <span class="camera-format-label">Камера</span>
-                    <div class="camera-format-options">
-                        <button id="cameraPortraitBtn" type="button" class="camera-format-btn" aria-pressed="false" onclick="setCameraOrientation('portrait')">
-                            <i class="fa-solid fa-mobile-screen-button mr-1"></i> Вертикальный
-                        </button>
-                        <button id="cameraLandscapeBtn" type="button" class="camera-format-btn" aria-pressed="false" onclick="setCameraOrientation('landscape')">
-                            <i class="fa-solid fa-mobile-screen mr-1"></i> Горизонтальный
-                        </button>
-                    </div>
-                </div>
 
                 <!-- Camera Loading Overlay -->
                 <div id="loadingOverlay" class="absolute inset-0 bg-slate-950/90 z-20 flex flex-col items-center justify-center p-5 text-center">
@@ -759,6 +756,10 @@
         let lastX = null;
         let lastY = null;
         let lastGesture = null;
+        // A short vote window filters one-frame landmark jitter without making
+        // hand gestures feel noticeably delayed.
+        let gestureHistory = [];
+        let stableGesture = 'PAUSE';
         let videoStream = null;
         // Camera capture orientation is explicitly chosen by the user.
         let cameraOrientation = (window.innerWidth > window.innerHeight) ? 'landscape' : 'portrait';
@@ -1217,41 +1218,142 @@
         }
 
         // Gesture Recognition Helper
-        function pointDistance(a, b) {
-            const dx = a.x - b.x;
-            const dy = a.y - b.y;
-            return Math.sqrt(dx * dx + dy * dy);
+        // MediaPipe Hands returns 21 image landmarks and optional 3D world landmarks.
+        // The palm-side gate uses the palm-plane normal and MediaPipe handedness so
+        // commands are accepted only when the INNER palm faces the camera.
+        function pointDistance3D(a, b) {
+            const dx = (a.x || 0) - (b.x || 0);
+            const dy = (a.y || 0) - (b.y || 0);
+            const dz = (a.z || 0) - (b.z || 0);
+            return Math.sqrt(dx * dx + dy * dy + dz * dz);
         }
 
-        function detectGesture(landmarks) {
-            const fingerExtended = (tipIndex, pipIndex, mcpIndex) => {
-                // Compare each fingertip with its own knuckle (MCP), not screen Y.
-                // This remains reliable when the hand or camera is rotated.
-                const tipDistance = pointDistance(landmarks[tipIndex], landmarks[mcpIndex]);
-                const jointDistance = pointDistance(landmarks[pipIndex], landmarks[mcpIndex]);
-                return tipDistance > jointDistance * 1.18;
+        function jointAngleDegrees(a, b, c) {
+            const bax = (a.x || 0) - (b.x || 0);
+            const bay = (a.y || 0) - (b.y || 0);
+            const baz = (a.z || 0) - (b.z || 0);
+            const bcx = (c.x || 0) - (b.x || 0);
+            const bcy = (c.y || 0) - (b.y || 0);
+            const bcz = (c.z || 0) - (b.z || 0);
+            const dot = bax * bcx + bay * bcy + baz * bcz;
+            const magA = Math.sqrt(bax * bax + bay * bay + baz * baz);
+            const magC = Math.sqrt(bcx * bcx + bcy * bcy + bcz * bcz);
+            if (magA < 1e-6 || magC < 1e-6) return 0;
+            const cosine = Math.max(-1, Math.min(1, dot / (magA * magC)));
+            return Math.acos(cosine) * 180 / Math.PI;
+        }
+
+        function getHandednessLabel(results, handIndex = 0) {
+            const item = results.multiHandedness && results.multiHandedness[handIndex];
+            if (!item) return null;
+            const classification = item.classification && item.classification[0];
+            return classification && classification.label ? classification.label : (item.label || null);
+        }
+
+        function getPalmFacingScore(imageLandmarks, handednessLabel) {
+            if (!imageLandmarks || imageLandmarks.length < 21 || !handednessLabel) return null;
+            const wrist = imageLandmarks[0];
+            const indexMcp = imageLandmarks[5];
+            const pinkyMcp = imageLandmarks[17];
+
+            const ax = indexMcp.x - wrist.x;
+            const ay = indexMcp.y - wrist.y;
+            const az = (indexMcp.z || 0) - (wrist.z || 0);
+            const bx = pinkyMcp.x - wrist.x;
+            const by = pinkyMcp.y - wrist.y;
+            const bz = (pinkyMcp.z || 0) - (wrist.z || 0);
+
+            // Cross product normal of the palm plane.
+            const nx = ay * bz - az * by;
+            const ny = az * bx - ax * bz;
+            let nz = ax * by - ay * bx;
+            const normalLength = Math.sqrt(nx * nx + ny * ny + nz * nz);
+            if (normalLength < 1e-7) return -1;
+
+            // The normal direction is opposite for left and right hands.
+            // MediaPipe Hands defines handedness assuming a mirrored selfie frame;
+            // this sign correction follows its returned classification consistently.
+            if (handednessLabel === 'Left') nz = -nz;
+            return nz / normalLength;
+        }
+
+        function isPalmFacingCamera(imageLandmarks, handednessLabel) {
+            const score = getPalmFacingScore(imageLandmarks, handednessLabel);
+            // Ignore an edge-on palm as well as the back of the hand. A small
+            // positive margin allows normal natural wrist/palm tilt.
+            return score === null || score > 0.12;
+        }
+
+        function getFingerState(points, mcpIndex, pipIndex, dipIndex, tipIndex) {
+            const pipAngle = jointAngleDegrees(points[mcpIndex], points[pipIndex], points[dipIndex]);
+            const dipAngle = jointAngleDegrees(points[pipIndex], points[dipIndex], points[tipIndex]);
+            const wristToPip = pointDistance3D(points[0], points[pipIndex]);
+            const wristToTip = pointDistance3D(points[0], points[tipIndex]);
+            const reachRatio = wristToTip / Math.max(wristToPip, 1e-6);
+
+            // Use both joint straightness and tip reach. These thresholds leave
+            // room for slight finger bends and differences in hand size.
+            const extended = pipAngle >= 142 && dipAngle >= 132 && reachRatio >= 1.04;
+            const folded = pipAngle <= 140 || (pipAngle < 151 && reachRatio < 1.12);
+            return { extended, folded, pipAngle, dipAngle, reachRatio };
+        }
+
+        function detectGesture(imageLandmarks, worldLandmarks, handednessLabel) {
+            const points = worldLandmarks && worldLandmarks.length === 21
+                ? worldLandmarks
+                : imageLandmarks;
+            if (!points || points.length < 21) return 'PAUSE';
+
+            const fingers = {
+                index: getFingerState(points, 5, 6, 7, 8),
+                middle: getFingerState(points, 9, 10, 11, 12),
+                ring: getFingerState(points, 13, 14, 15, 16),
+                pinky: getFingerState(points, 17, 18, 19, 20)
             };
+            const longFingers = [fingers.index, fingers.middle, fingers.ring, fingers.pinky];
+            const extendedCount = longFingers.filter(f => f.extended).length;
+            const foldedCount = longFingers.filter(f => f.folded).length;
 
-            const indexUp = fingerExtended(8, 6, 5);
-            const middleUp = fingerExtended(12, 10, 9);
-            const ringUp = fingerExtended(16, 14, 13);
-            const pinkyUp = fingerExtended(20, 18, 17);
+            const palmWidth = pointDistance3D(points[5], points[17]);
+            const thumbSpreadRatio = pointDistance3D(points[4], points[5]) / Math.max(palmWidth, 1e-6);
+            const thumbIpAngle = jointAngleDegrees(points[2], points[3], points[4]);
+            const thumbExtended = thumbIpAngle >= 128 && thumbSpreadRatio >= 0.38;
 
-            const palmWidth = pointDistance(landmarks[5], landmarks[17]);
-            const thumbSpread = pointDistance(landmarks[4], landmarks[5]);
-            const thumbExtended = palmWidth > 0 &&
-                pointDistance(landmarks[4], landmarks[2]) > pointDistance(landmarks[3], landmarks[2]) * 1.1 &&
-                thumbSpread > palmWidth * 0.35;
-            const allFourExtended = indexUp && middleUp && ringUp && pinkyUp;
-            const noLongFingerExtended = !indexUp && !middleUp && !ringUp && !pinkyUp;
+            // Open palm: all four long fingers and the thumb must be extended.
+            if (extendedCount === 4 && thumbExtended) return 'CLEAR';
 
-            // Open palm = clear the whole drawing sheet once.
-            if (allFourExtended && thumbExtended) return 'CLEAR';
-            // Closed fist = moving eraser.
-            if (noLongFingerExtended) return 'FIST';
-            if (indexUp && !middleUp && !ringUp && !pinkyUp) return 'DRAW';
-            if (indexUp && middleUp && !ringUp && !pinkyUp) return 'HOVER';
+            // Fist: the four long fingers are folded; thumb may rest across the palm.
+            if (foldedCount >= 3 && extendedCount === 0 && !thumbExtended) return 'FIST';
+
+            // Index alone = draw. Index + middle = hover/move without drawing.
+            if (fingers.index.extended && fingers.middle.folded &&
+                fingers.ring.folded && fingers.pinky.folded) return 'DRAW';
+
+            if (fingers.index.extended && fingers.middle.extended &&
+                !fingers.ring.extended && !fingers.pinky.extended) return 'HOVER';
+
             return 'PAUSE';
+        }
+
+        function stabilizeGesture(candidate) {
+            gestureHistory.push(candidate);
+            if (gestureHistory.length > 3) gestureHistory.shift();
+
+            const counts = new Map();
+            gestureHistory.forEach(value => counts.set(value, (counts.get(value) || 0) + 1));
+            let bestGesture = candidate;
+            let bestCount = 0;
+            counts.forEach((count, gesture) => {
+                if (count > bestCount) {
+                    bestCount = count;
+                    bestGesture = gesture;
+                }
+            });
+
+            // Require two matching frames out of the last three to ignore
+            // momentary landmark flicker while keeping response time low.
+            if (bestCount >= 2) stableGesture = bestGesture;
+            return stableGesture;
         }
 
         // Draw one rounded stroke on the drawing canvas.
@@ -1284,17 +1386,15 @@
             dCtx.restore();
         }
 
-        // Detect whether the camera's native frame needs a quarter-turn to match
-        // the selected orientation. This covers phones whose camera keeps returning
-        // a landscape sensor frame while the user selected vertical (or vice versa).
-        function getCameraFrameTransform(sourceWidth, sourceHeight) {
-            const sourceIsPortrait = sourceHeight > sourceWidth;
-            const rotate = (cameraOrientation === 'portrait' && !sourceIsPortrait) ||
-                           (cameraOrientation === 'landscape' && sourceIsPortrait);
-            return { rotate, clockwise: cameraOrientation === 'portrait' };
+        // Orientation selection changes only the viewport/capture preference.
+        // Never rotate the camera frame in software: this prevents the portrait
+        // option from unexpectedly turning the live picture by 90 degrees.
+        function getCameraFrameTransform() {
+            return { rotate: false, clockwise: false };
         }
 
-        // Fit the camera image with contain geometry. Never crop or stretch the image.
+        // Fit the unrotated camera image with contain geometry. The entire image
+        // remains visible and keeps its source aspect ratio (no crop or stretch).
         function drawCameraFrame(image) {
             const sourceWidth = image.videoWidth || videoElement.videoWidth || image.width;
             const sourceHeight = image.videoHeight || videoElement.videoHeight || image.height;
@@ -1308,35 +1408,18 @@
 
             if (!sourceWidth || !sourceHeight || !canvasWidth || !canvasHeight) {
                 videoContentRect = { x: 0, y: 0, width: canvasWidth, height: canvasHeight };
-                if (canvasWidth && canvasHeight) vCtx.drawImage(image, 0, 0, canvasWidth, canvasHeight);
                 vCtx.restore();
                 return;
             }
 
-            const transform = getCameraFrameTransform(sourceWidth, sourceHeight);
-            const displayWidth = transform.rotate ? sourceHeight : sourceWidth;
-            const displayHeight = transform.rotate ? sourceWidth : sourceHeight;
-            const scale = Math.min(canvasWidth / displayWidth, canvasHeight / displayHeight);
-            const drawWidth = displayWidth * scale;
-            const drawHeight = displayHeight * scale;
+            const scale = Math.min(canvasWidth / sourceWidth, canvasHeight / sourceHeight);
+            const drawWidth = sourceWidth * scale;
+            const drawHeight = sourceHeight * scale;
             const offsetX = (canvasWidth - drawWidth) / 2;
             const offsetY = (canvasHeight - drawHeight) / 2;
 
             videoContentRect = { x: offsetX, y: offsetY, width: drawWidth, height: drawHeight };
-
-            if (transform.rotate) {
-                vCtx.translate(offsetX + drawWidth / 2, offsetY + drawHeight / 2);
-                vCtx.rotate(transform.clockwise ? Math.PI / 2 : -Math.PI / 2);
-                vCtx.drawImage(
-                    image,
-                    -(sourceWidth * scale) / 2,
-                    -(sourceHeight * scale) / 2,
-                    sourceWidth * scale,
-                    sourceHeight * scale
-                );
-            } else {
-                vCtx.drawImage(image, offsetX, offsetY, drawWidth, drawHeight);
-            }
+            vCtx.drawImage(image, offsetX, offsetY, drawWidth, drawHeight);
             vCtx.restore();
         }
 
@@ -1350,26 +1433,34 @@
 
             if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
                 const landmarks = results.multiHandLandmarks[0];
-                const gesture = detectGesture(landmarks);
+                const worldLandmarks = results.multiHandWorldLandmarks && results.multiHandWorldLandmarks[0]
+                    ? results.multiHandWorldLandmarks[0]
+                    : landmarks;
+                const handednessLabel = getHandednessLabel(results, 0);
+                if (!isPalmFacingCamera(landmarks, handednessLabel)) {
+                    // The back of the hand (or an edge-on palm) must not trigger
+                    // drawing, erasing, or clear-sheet commands.
+                    gestureHistory = [];
+                    stableGesture = 'PAUSE';
+                    lastX = null;
+                    lastY = null;
+                    lastGesture = null;
+                    statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse';
+                    statusText.innerText = 'Алақанның ішкі жағын камераға қаратыңыз';
+                    return;
+                }
+
+                const rawGesture = detectGesture(landmarks, worldLandmarks, handednessLabel);
+                const gesture = stabilizeGesture(rawGesture);
 
                 // Use the center of the palm as the eraser point for a closed fist.
                 // Transform hand coordinates exactly like the preview if the camera
                 // image was rotated to match the chosen vertical/horizontal setting.
                 const cursorPoint = gesture === 'FIST' ? landmarks[9] : landmarks[8];
-                const sourceWidth = videoElement.videoWidth || results.image.width;
-                const sourceHeight = videoElement.videoHeight || results.image.height;
-                const frameTransform = getCameraFrameTransform(sourceWidth, sourceHeight);
-                let normalizedX = cursorPoint.x;
-                let normalizedY = cursorPoint.y;
-                if (frameTransform.rotate) {
-                    if (frameTransform.clockwise) {
-                        [normalizedX, normalizedY] = [1 - cursorPoint.y, cursorPoint.x];
-                    } else {
-                        [normalizedX, normalizedY] = [cursorPoint.y, 1 - cursorPoint.x];
-                    }
-                }
-                const x = videoContentRect.x + normalizedX * videoContentRect.width;
-                const y = videoContentRect.y + normalizedY * videoContentRect.height;
+                // Camera frames are no longer rotated in software, so MediaPipe's
+                // original normalized landmarks map directly into the contain-fit image.
+                const x = videoContentRect.x + cursorPoint.x * videoContentRect.width;
+                const y = videoContentRect.y + cursorPoint.y * videoContentRect.height;
 
                 if (gesture === 'CLEAR') {
                     lastX = null;
@@ -1431,6 +1522,8 @@
                 lastX = null;
                 lastY = null;
                 lastGesture = null;
+                gestureHistory = [];
+                stableGesture = 'PAUSE';
             }
         }
 
