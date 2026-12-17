@@ -234,6 +234,43 @@
             #startCameraBtn, #retryCameraBtn { min-height: 48px; font-size: 14px; }
         }
 
+        /* True full-screen drawing workspace (keeps the entire camera frame visible). */
+        body.camera-fullscreen-active {
+            overflow: hidden !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            background: #020617 !important;
+        }
+        #cameraStage.camera-stage-fullscreen {
+            position: fixed !important;
+            inset: 0 !important;
+            z-index: 9999 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            height: 100dvh !important;
+            min-height: 0 !important;
+            max-width: none !important;
+            aspect-ratio: auto !important;
+            margin: 0 !important;
+            border: 0 !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+            background: #020617 !important;
+        }
+        #cameraStage.camera-stage-fullscreen #statusBanner {
+            top: max(12px, env(safe-area-inset-top)) !important;
+            left: max(12px, env(safe-area-inset-left)) !important;
+        }
+        #cameraStage.camera-stage-fullscreen #fullscreenBtn {
+            top: max(12px, env(safe-area-inset-top)) !important;
+            right: max(12px, env(safe-area-inset-right)) !important;
+        }
+        #cameraStage.camera-stage-fullscreen canvas {
+            width: 100% !important;
+            height: 100% !important;
+        }
+        #fullscreenBtn { touch-action: manipulation; }
+
         /* Custom scrollbar */
         ::-webkit-scrollbar {
             width: 6px;
@@ -379,10 +416,16 @@
                 </div>
 
                 <!-- Status Banner Overlay -->
-                <div class="absolute top-3 left-3 bg-slate-900/80 backdrop-blur border border-slate-700 px-3 py-1.5 rounded-full text-xs font-semibold flex items-center space-x-2 z-10">
+                <div id="statusBanner" class="absolute top-3 left-3 bg-slate-900/80 backdrop-blur border border-slate-700 px-3 py-1.5 rounded-full text-xs font-semibold flex items-center space-x-2 z-10">
                     <div id="statusDot" class="w-2.5 h-2.5 rounded-full bg-yellow-500 animate-pulse"></div>
                     <span id="statusText" class="text-gray-300">Поиск руки...</span>
                 </div>
+
+                <!-- Expand drawing workspace to the entire device screen -->
+                <button id="fullscreenBtn" type="button" onclick="toggleCameraFullscreen()"
+                    class="absolute top-3 right-3 z-30 px-3 py-2 rounded-xl bg-slate-900/85 border border-slate-600 text-white text-xs font-bold shadow-lg backdrop-blur">
+                    <i class="fa-solid fa-expand mr-1"></i><span>Толық экран</span>
+                </button>
             </div>
         </div>
 
@@ -539,6 +582,73 @@
         }
 
         window.addEventListener('resize', resizeCanvases);
+
+        // Full-screen mode expands the camera AND all drawing layers together.
+        // The camera frame is still drawn with "contain", so no part of the person is cropped.
+        let cssFullscreenFallback = false;
+        function applyCameraFullscreenState(active) {
+            const stage = document.getElementById('cameraStage');
+            const button = document.getElementById('fullscreenBtn');
+            if (!stage || !button) return;
+
+            stage.classList.toggle('camera-stage-fullscreen', active);
+            document.body.classList.toggle('camera-fullscreen-active', active);
+            button.innerHTML = active
+                ? '<i class="fa-solid fa-compress mr-1"></i><span>Шығу</span>'
+                : '<i class="fa-solid fa-expand mr-1"></i><span>Толық экран</span>';
+            button.setAttribute('aria-label', active ? 'Толық экраннан шығу' : 'Толық экранға ашу');
+
+            // Re-size every canvas after the viewport transition; the drawing layer is
+            // copied across to preserve the picture already made by the user.
+            requestAnimationFrame(() => {
+                resizeCanvases();
+                if (currentGameMode === 'tracing') drawTracingTemplate();
+            });
+        }
+
+        async function toggleCameraFullscreen() {
+            const stage = document.getElementById('cameraStage');
+            if (!stage) return;
+            const active = stage.classList.contains('camera-stage-fullscreen');
+
+            if (active) {
+                cssFullscreenFallback = false;
+                if (document.fullscreenElement === stage && document.exitFullscreen) {
+                    try { await document.exitFullscreen(); } catch (err) { console.warn('Exit fullscreen:', err); }
+                }
+                applyCameraFullscreenState(false);
+                return;
+            }
+
+            // Call requestFullscreen directly from the tap/click gesture.
+            if (stage.requestFullscreen) {
+                try {
+                    await stage.requestFullscreen();
+                    cssFullscreenFallback = false;
+                    applyCameraFullscreenState(true);
+                    return;
+                } catch (err) {
+                    console.warn('Native fullscreen unavailable; using the screen-sized layout.', err);
+                }
+            }
+
+            // iOS/Safari and some embedded browsers may not expose Element.requestFullscreen.
+            // This fallback still fills the visible browser viewport and keeps tracking active.
+            cssFullscreenFallback = true;
+            applyCameraFullscreenState(true);
+        }
+
+        document.addEventListener('fullscreenchange', () => {
+            const stage = document.getElementById('cameraStage');
+            if (!stage) return;
+            const nativeActive = document.fullscreenElement === stage;
+            if (nativeActive) {
+                applyCameraFullscreenState(true);
+            } else if (!cssFullscreenFallback) {
+                // Also handles pressing Escape or using the browser's fullscreen exit control.
+                applyCameraFullscreenState(false);
+            }
+        });
 
         // UI Controls logic
         function setColor(color) {
