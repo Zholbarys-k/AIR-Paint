@@ -490,6 +490,9 @@
         let isProcessingFrame = false;
         let lastProcessedAt = 0;
         let hands = null;
+        // Actual video rectangle inside the canvas (used to preserve camera proportions
+        // and keep the hand cursor exactly aligned when letterboxing is needed).
+        let videoContentRect = { x: 0, y: 0, width: 0, height: 0 };
 
         // Initialize Canvas Sizes dynamically
         function resizeCanvases() {
@@ -833,13 +836,47 @@
             dCtx.restore();
         }
 
+        // Fit the camera image into the preview without stretching it.
+        // If camera and preview aspect ratios differ, empty space is left evenly
+        // on two sides (letterboxing) instead of distorting faces or objects.
+        function drawCameraFrame(image) {
+            const sourceWidth = image.videoWidth || videoElement.videoWidth || image.width;
+            const sourceHeight = image.videoHeight || videoElement.videoHeight || image.height;
+            const canvasWidth = videoCanvas.width;
+            const canvasHeight = videoCanvas.height;
+
+            vCtx.save();
+            vCtx.clearRect(0, 0, canvasWidth, canvasHeight);
+            vCtx.fillStyle = '#020617';
+            vCtx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+            if (!sourceWidth || !sourceHeight || !canvasWidth || !canvasHeight) {
+                videoContentRect = { x: 0, y: 0, width: canvasWidth, height: canvasHeight };
+                vCtx.drawImage(image, 0, 0, canvasWidth, canvasHeight);
+                vCtx.restore();
+                return;
+            }
+
+            const scale = Math.min(canvasWidth / sourceWidth, canvasHeight / sourceHeight);
+            const drawWidth = sourceWidth * scale;
+            const drawHeight = sourceHeight * scale;
+            const offsetX = (canvasWidth - drawWidth) / 2;
+            const offsetY = (canvasHeight - drawHeight) / 2;
+
+            videoContentRect = {
+                x: offsetX,
+                y: offsetY,
+                width: drawWidth,
+                height: drawHeight
+            };
+
+            vCtx.drawImage(image, offsetX, offsetY, drawWidth, drawHeight);
+            vCtx.restore();
+        }
+
         // Processing Loop
         function onResults(results) {
-            vCtx.save();
-            vCtx.clearRect(0, 0, videoCanvas.width, videoCanvas.height);
-            vCtx.drawImage(results.image, 0, 0, videoCanvas.width, videoCanvas.height);
-            vCtx.restore();
-
+            drawCameraFrame(results.image);
             uiCtx.clearRect(0, 0, uiCanvas.width, uiCanvas.height);
 
             const statusDot = document.getElementById('statusDot');
@@ -850,8 +887,10 @@
                 const gesture = detectGesture(landmarks);
                 const indexTip = landmarks[8];
 
-                const x = indexTip.x * drawingCanvas.width;
-                const y = indexTip.y * drawingCanvas.height;
+                // Map normalized hand coordinates to the visible camera image area,
+                // not to the surrounding letterbox. This keeps the cursor aligned.
+                const x = videoContentRect.x + indexTip.x * videoContentRect.width;
+                const y = videoContentRect.y + indexTip.y * videoContentRect.height;
                 const shouldErase = gesture === 'ERASE' || (gesture === 'DRAW' && isEraser);
 
                 drawCursor(x, y, gesture);
